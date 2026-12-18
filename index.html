@@ -166,7 +166,7 @@ dialog::backdrop{background:rgba(15,17,22,.6)}
 <dialog id="hoja" aria-labelledby="ht"></dialog>
 <script>
 /* DICA NHL, uso personal. By: Ricardo Dionicio
-   Sin cuentas ni servidor: los datos vienen de ESPN y se guardan en este dispositivo */
+   Los datos vienen de ESPN; la simulación se guarda en el dispositivo y se sincroniza con Firebase */
 const TZ = 'America/Mexico_City';
 const ESPN = 'https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/';
 const ESPN_ALT = 'https://site.web.api.espn.com/apis/site/v2/sports/hockey/nhl/';
@@ -345,6 +345,84 @@ S.dia = hoyKey();
 const NOMBRES = {ANA:'Anaheim Ducks', BOS:'Boston Bruins', BUF:'Buffalo Sabres', CGY:'Calgary Flames', CAR:'Carolina Hurricanes', CHI:'Chicago Blackhawks', COL:'Colorado Avalanche', CBJ:'Columbus Blue Jackets', DAL:'Dallas Stars', DET:'Detroit Red Wings', EDM:'Edmonton Oilers', FLA:'Florida Panthers', LA:'Los Angeles Kings', MIN:'Minnesota Wild', MTL:'Montreal Canadiens', NSH:'Nashville Predators', NJ:'New Jersey Devils', NYI:'New York Islanders', NYR:'New York Rangers', OTT:'Ottawa Senators', PHI:'Philadelphia Flyers', PIT:'Pittsburgh Penguins', SJ:'San Jose Sharks', SEA:'Seattle Kraken', STL:'St. Louis Blues', TB:'Tampa Bay Lightning', TOR:'Toronto Maple Leafs', UTAH:'Utah Mammoth', UTA:'Utah Mammoth', VAN:'Vancouver Canucks', VGK:'Vegas Golden Knights', WSH:'Washington Capitals', WPG:'Winnipeg Jets'};
 const parF = t => String(t || '').split(' en ').map(x => NOMBRES[x] || x).join(' en ');
 const limpio = o => JSON.parse(JSON.stringify(o));
+const firebaseConfig = {"apiKey": "AIzaSyCXK4ctthxuu36w1u0F6S9OKq5cKkx1jKY", "authDomain": "dica-nhl.firebaseapp.com", "projectId": "dica-nhl", "storageBucket": "dica-nhl.firebasestorage.app", "messagingSenderId": "504653433347", "appId": "1:504653433347:web:31502c3c828f50d7171c36"};
+/* ---------- SINCRONIZACIÓN: la simulación viaja entre tus aparatos por Firebase ---------- */
+const canon = o => JSON.stringify(o, (k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v).sort().reduce((r, x) => { r[x] = v[x]; return r; }, {}) : v);
+// Separa la simulación por día: cada día es un documento chico
+function partes(s){
+  const D = {}, de = d => D[d] = D[d] || {t:(s.D || {})[d] || 0, J:{}, T:[], R:(s.R || {})[d] || []};
+  Object.values(s.J).forEach(x => { de(x.dia).J[x.k] = x; }); s.T.forEach(t => { de(t.dia).T.push(t); });
+  Object.values(D).forEach(p => p.T.sort((a, b) => a.id < b.id ? -1 : 1)); return D;
+}
+const huella = p => canon({J:p.J, T:p.T, R:p.R});
+function sella(){ const D = partes(S.sim), B = S.base = S.base || {}; S.sim.D = S.sim.D || {}; Object.entries(D).forEach(([d, p]) => { const h = huella(p); if (B[d] !== h){ if (B[d] !== undefined || !S.sim.D[d]) S.sim.D[d] = Date.now(); B[d] = h; N.sucio.add(d); } }); }
+function baseDe(s){ S.base = {}; Object.entries(partes(s)).forEach(([d, p]) => { S.base[d] = huella(p); }); }
+// Une el mismo día de dos aparatos sin perder boletos ni calificaciones; el orden no cambia el resultado
+function uneDia(a, b, X){
+  if (a.t < b.t || (a.t === b.t && huella(a) < huella(b))) [a, b] = [b, a];
+  const T = [...new Map(b.T.concat(a.T).map(t => [t.id, t])).values()].filter(t => !X[t.id]).sort((x, y) => x.id < y.id ? -1 : 1);
+  const R = (b.R || []).length > (a.R || []).length ? b.R : a.R || [], usa = new Set(T.flatMap(t => t.J).concat(R.flat())), con = new Set(Object.values(a.J).filter(x => x.rec).map(x => x.id)), J = {};
+  Object.values(a.J).forEach(x => { if (x.rec || usa.has(x.k)) J[x.k] = x; });
+  Object.values(b.J).forEach(x => { if (!J[x.k] && (usa.has(x.k) || (x.rec && !con.has(x.id)))) J[x.k] = x; else if (J[x.k] && J[x.k].estado === 'pend' && x.estado !== 'pend') J[x.k] = Object.assign({}, J[x.k], {estado:x.estado, real:x.real}); });
+  return {t:Math.max(a.t, b.t), J, T, R};
+}
+const N = {sucio:new Set(), user:null, est:'', meta:null, cola:null, subiendo:false, off:[], lista:false};
+const HAY_NUBE = firebaseConfig.apiKey !== 'PEGA_AQUI';
+function ponDia(d, p){ const s = S.sim; Object.keys(s.J).forEach(k => { if (s.J[k].dia === d) delete s.J[k]; }); Object.assign(s.J, p.J); s.T = s.T.filter(t => t.dia !== d).concat(p.T).sort((a, b) => a.id.replace('v1', '') < b.id.replace('v1', '') ? -1 : 1); s.R = s.R || {}; s.R[d] = p.R; s.D = s.D || {}; s.D[d] = p.t; S.base = S.base || {}; S.base[d] = huella(partes(s)[d] || p); }
+const metaLocal = () => ({c:S.sim.c || 0, ini:S.sim.ini, X:S.sim.X || {}, no:S.sim.no || {}});
+function llegaMeta(m){
+  if (!m) return true; if (!sim()){ S.sim = {v:2, ini:m.ini, c:m.c, J:{}, T:[], R:{}, D:{}, X:{}, no:{}}; S.base = {}; }
+  const s = S.sim, c = s.c || 0; if (m.c > c){ S.sim = {v:2, ini:m.ini, c:m.c, J:{}, T:[], R:{}, D:{}, X:{}, no:{}}; S.base = {}; } else if (m.c < c) return true;
+  const z = S.sim; z.X = Object.assign({}, m.X, z.X); z.no = Object.assign({}, m.no, z.no); z.ini = z.ini < m.ini ? z.ini : m.ini;
+  z.T = z.T.filter(t => !z.X[t.id]); return canon(metaLocal()) !== canon({c:m.c, ini:m.ini, X:m.X || {}, no:m.no || {}});
+}
+function llegaDia(d, r){
+  if (!sim() || (r.c || 0) < (S.sim.c || 0)){ if (sim()) N.sucio.add(d); return; } if ((r.c || 0) > (S.sim.c || 0)) return;
+  const p = JSON.parse(r.j), m = partes(S.sim)[d], u = m ? uneDia(m, p, S.sim.X || {}) : uneDia(p, {t:0, J:{}, T:[], R:[]}, S.sim.X || {});
+  if (!m || huella(u) !== huella(m)) N.cambio = true; ponDia(d, u); if (huella(u) !== huella(p)) N.sucio.add(d); else N.sucio.delete(d);
+}
+function guardaLocal(){ S.sim.t = Date.now(); try { localStorage.setItem('dn_sim', JSON.stringify(S.sim)); } catch(e){} cSet('dn_sim', S.sim); }
+const ref = () => N.db.collection('nhl').doc(N.user.uid);
+function programa(ms){ if (!HAY_NUBE || !N.user || !N.lista) return; clearTimeout(N.cola); N.cola = setTimeout(sube, ms || 1200); }
+async function sube(){
+  if (N.subiendo || !N.user || !N.lista || !sim()) return; N.subiendo = true; pinEstado('Guardando…'); const dias = [...N.sucio];
+  try {
+    if (N.metaSucia){ N.metaSucia = false; await N.db.runTransaction(async tx => { const g = await tx.get(ref()); if (g.exists) llegaMeta(g.data()); tx.set(ref(), limpio(metaLocal())); }); }
+    for (const d of dias){ N.sucio.delete(d);
+      try { await N.db.runTransaction(async tx => { const q = ref().collection('dias').doc(d), g = await tx.get(q); if (g.exists) llegaDia(d, g.data()); const p = partes(S.sim)[d] || {t:Date.now(), J:{}, T:[], R:[]}; tx.set(q, {c:S.sim.c || 0, j:JSON.stringify(p)}); N.sucio.delete(d); }); } catch(e){ N.sucio.add(d); throw e; } }
+    guardaLocal(); pinEstado(N.sucio.size ? 'Guardando…' : 'Sincronizado'); if (N.sucio.size) programa();
+  } catch(e){ N.metaSucia = true; console.warn('nube', e); pinEstado('Sin conexión, se guardará después'); programa(20000); } finally { N.subiendo = false; }
+}
+function pinEstado(t){ N.est = t; document.querySelectorAll('.nube-est').forEach(e => { e.textContent = t; }); }
+const carga = u => new Promise((ok, no) => { const s = document.createElement('script'); s.src = u; s.onload = ok; s.onerror = () => no(new Error('sin conexión')); document.head.appendChild(s); });
+async function conecta(){
+  if (!HAY_NUBE) return;
+  try { for (const m of ['app', 'auth', 'firestore']) await carga(`https://www.gstatic.com/firebasejs/10.12.2/firebase-${m}-compat.js`); firebase.initializeApp(firebaseConfig); N.db = firebase.firestore(); N.auth = firebase.auth(); }
+  catch(e){ pinEstado('Sin conexión'); return setTimeout(() => location.hidden || conecta(), 60e3); }
+  N.auth.onAuthStateChanged(u => { N.off.forEach(f => f()); N.off = []; N.user = u; N.lista = false; N.listo = true; if (u) escucha(); pintar(); });
+}
+async function escucha(){
+  pinEstado('Sincronizando…'); const espera = async () => { while (calificando || S.act) await new Promise(r => setTimeout(r, 200)); }; let turno = Promise.resolve(), primera = true;
+  const falla = e => { console.warn('nube', e); pinEstado(/permission/.test(e.code || '') ? 'Firebase no da permiso: revisa las reglas' : 'Sin conexión'); };
+  const entra = f => { turno = turno.then(async () => { await espera(); N.cambio = false; f(); if (sim()) guardaLocal(); if (N.cambio) pintar(); }).catch(falla); };
+  N.off.push(ref().onSnapshot(g => { if (g.metadata && g.metadata.hasPendingWrites) return; entra(() => {
+    const c0 = S.sim ? S.sim.c || 0 : -1; N.metaSucia = g.exists ? llegaMeta(g.data()) : !!sim(); if (S.sim && c0 !== (S.sim.c || 0)) N.cambio = true;
+    if (primera){ primera = false; N.off.push(ref().collection('dias').onSnapshot(q => entra(() => { q.docChanges().forEach(x => { if (x.type !== 'removed' && !(x.doc.metadata && x.doc.metadata.hasPendingWrites)) llegaDia(x.doc.id, x.doc.data()); });
+      if (!N.lista){ N.lista = true; const en = new Set(q.docs.map(x => x.id)); if (sim()) Object.keys(partes(S.sim)).forEach(d => { if (!en.has(d)) N.sucio.add(d); }); N.cambio = true; }
+      if (N.sucio.size || N.metaSucia) programa(300); else pinEstado('Sincronizado'); }), falla)); }
+    else if (N.metaSucia) programa(300); }); }, falla));
+}
+async function entraNube(e){
+  e.preventDefault(); const er = $('#n-err'); er.textContent = 'Entrando…';
+  try { await N.auth.signInWithEmailAndPassword($('#n-mail').value.trim().toLowerCase(), $('#n-pass').value); document.activeElement.blur(); pintar(); }
+  catch(x){ er.textContent = /network/.test(x.code || '') ? 'Sin conexión. Intenta de nuevo.' : /too-many/.test(x.code || '') ? 'Demasiados intentos. Espera unos minutos.' : 'Correo o contraseña incorrectos.'; }
+}
+async function saleNube(){ if (N.sucio.size) await sube(); await N.auth.signOut(); }
+function nubeHTML(){
+  if (!HAY_NUBE) return '';
+  if (N.user) return `<section class="bloq" style="margin-top:14px"><h2>Tus aparatos</h2><p><span class="nube-est">${esc(N.est)}</span></p><p class="nota">${esc(N.user.email)}. Lo que metas aquí aparece en los demás aparatos donde entres con esta cuenta.</p><button class="x" onclick="saleNube()">Cerrar sesión</button></section>`;
+  return `<section class="bloq" style="margin-top:14px"><h2>Conecta tus aparatos</h2><p class="nota">Entra con la misma cuenta en tu celular y tu computadora para ver el mismo saldo y los mismos boletos.</p>${N.listo ? `<form onsubmit="entraNube(event)" style="display:grid;gap:10px;margin-top:10px"><div><label for="n-mail">Correo</label><input id="n-mail" type="email" autocomplete="username" required></div><div><label for="n-pass">Contraseña</label><input id="n-pass" type="password" autocomplete="current-password" required></div><button class="btn">Entrar</button><p id="n-err" class="malo" role="alert"></p></form>` : `<p class="nube-est">${esc(N.est || 'Conectando…')}</p>`}</section>`;
+}
 /* ---------- 6. DATOS DE ESPN ---------- */
 const numO = v => { const n = parseFloat(v); return isFinite(n) ? n : null; };
 function parseEvento(e){
@@ -595,7 +673,7 @@ function render(){
   $('#app').innerHTML = `<header><div class="ancho"><div class="cab"><span class="marca">DICA NHL</span><div class="dia"><button aria-label="Día anterior" ${S.dia <= sumarDias(h, -7) ? 'disabled' : ''} onclick="mueve(-1)">‹</button><span>${esc(a)}<small>${esc(b)}</small></span><button aria-label="Día siguiente" ${S.dia >= sumarDias(h, 4) ? 'disabled' : ''} onclick="mueve(1)">›</button></div></div>
     <nav class="tabs">${TABS.map(([v, n]) => `<button class="${S.vista === v ? 'on' : ''}" onclick="ir('${v}')">${n}</button>`).join('')}</nav></div></header><main class="ancho">${c}<div class="pie">By: Ricardo Dionicio · datos de ESPN · son estimaciones, no garantías</div></main>`;
 }
-function pintar(){ const e = document.activeElement; if (e && e.tagName === 'INPUT' && !$('#hoja').open) return; const y = scrollY, x = ($('.cinta') || {}).scrollLeft || 0; render(); scrollTo(0, y); if ($('.cinta')) $('.cinta').scrollLeft = x; }
+function pintar(){ const e = document.activeElement; if (e && e.tagName === 'INPUT' && e.type !== 'checkbox' && !$('#hoja').open) return; const y = scrollY, x = ($('.cinta') || {}).scrollLeft || 0; render(); scrollTo(0, y); if ($('.cinta')) $('.cinta').scrollLeft = x; }
 function ir(v){ S.vista = v; render(); scrollTo(0, 0); if (v === 'record') calificar(); }
 function mueve(n){ S.dia = sumarDias(S.dia, n); S.juego = null; S.fJuego = ''; cargarDia(); }
 function elige(id){ S.juego = id; pintar(); }
@@ -672,7 +750,7 @@ const NPER = {p1:'1er periodo', p2:'2º periodo', p3:'3er periodo'};
 // Doble guardado: localStorage escribe al instante, por si se cierra la app justo después de registrar
 function sim(){
   if (S.sim !== undefined) return S.sim; let a = cGet('dn_sim'), b = null; try { b = JSON.parse(localStorage.getItem('dn_sim')); } catch(e){}
-  let s = (b && (!a || (b.t || 0) >= (a.t || 0)) ? b : a) || null; if (s && s.v !== 2) s = deV1(s); return S.sim = s;
+  let s = (b && (!a || (b.t || 0) >= (a.t || 0)) ? b : a) || null; if (s && s.v !== 2) s = deV1(s); S.sim = s; if (s) baseDe(s); return s;
 }
 // Pasa las apuestas de la versión anterior al formato nuevo
 function deV1(s){
@@ -680,7 +758,7 @@ function deV1(s){
   Object.values(s.L || {}).filter(x => x.ap).forEach(x => { const u = x.tipo === 'ml' ? 0 : x.linea, y = Object.assign({}, x, {dir:x.ap.dir, pr:x.ap.pr, texto:lado(x, x.ap.dir)}); delete y.ap; y.k = [x.k, x.ap.dir, u].join('_'); n.J[y.k] = y; n.T.push({id:'v1' + y.k, dia:x.dia, J:[y.k], momio:x.ap.momio, pr:x.ap.pr, monto:x.ap.monto}); });
   return n;
 }
-function guardaSim(){ S.sim.t = Date.now(); try { localStorage.setItem('dn_sim', JSON.stringify(S.sim)); } catch(e){} cSet('dn_sim', S.sim); }
+function guardaSim(){ sella(); guardaLocal(); if (N.sucio.size || N.metaSucia) programa(); }
 const dinero = n => (n < 0 ? '−' : '') + '$' + Math.abs(Math.round(n)).toLocaleString('en-US');
 const pesos = n => (n < 0 ? '−' : '') + '$' + Math.abs(n).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
 const boletos = () => sim() ? sim().T : [];
@@ -697,8 +775,8 @@ const saldo = () => banca() - enJuego();
 const metidoEn = d => boletos().reduce((s, t) => s + (t.dia === d ? t.monto : 0), 0);
 const diasSim = () => [...new Set(boletos().map(t => t.dia))].sort();
 const terminada = d => { const D = diasSim(); return D.length >= SIM.dias && !D.includes(d); };
-function iniciaSim(){ S.sim = {v:2, ini:hoyKey(), J:{}, T:[], R:{}}; guardaSim(); anota(S.dia); render(); }
-function reiniciaSim(){ if (confirm('Se borran todas las apuestas simuladas y empiezas otra vez con $5,000. ¿Continuar?')) iniciaSim(); }
+function iniciaSim(c){ S.sim = {v:2, ini:hoyKey(), c:c || 0, J:{}, T:[], R:{}, D:{}, X:{}, no:{}}; S.base = {}; N.metaSucia = true; guardaSim(); anota(S.dia); render(); }
+function reiniciaSim(){ if (confirm('Se borran todas las apuestas simuladas y empiezas otra vez con $5,000. ¿Continuar?')) iniciaSim(Date.now()); }
 function lado(x, dir){
   const s = n => (n > 0 ? '+' : '−') + Math.abs(n), w = dir === 'mas' ? 'más' : 'menos';
   return x.tipo === 'ml' ? `Gana ${dir === 'mas' ? x.nl : x.nv}` : x.tipo === 'hc' ? (dir === 'mas' ? `${x.nl} ${s(x.linea)}` : `${x.nv} ${s(-x.linea)}`) : `${x.nom}: ${w} de ${x.linea}`;
@@ -798,14 +876,14 @@ function registra(id){
   sim().T.push({id:String(Date.now()), dia:S.dia, J:L.map(x => x.k), momio:Math.round(a*1000)/1000, pr:Math.round(prT(L)*1000)/1000, monto:m, corto:a < minimo(prT(L)) - .001});
   S.mt = {}; S.mo = {}; S.sel = []; guardaSim(); const y = scrollY; render(); scrollTo(0, y);
 }
-function quitaT(id){ const t = boletos().find(x => x.id === id); if (!t || jugadasDe(t).some(x => Date.parse(x.fecha) <= Date.now())) return; sim().T = boletos().filter(x => x !== t); guardaSim(); pintar(); }
+function quitaT(id){ const t = boletos().find(x => x.id === id); if (!t || jugadasDe(t).some(x => Date.parse(x.fecha) <= Date.now())) return; sim().T = boletos().filter(x => x !== t); (sim().X = sim().X || {})[t.id] = 1; N.metaSucia = true; guardaSim(); pintar(); }
 function marcaJ(k){
   const x = S.act_[k], i = S.sel.indexOf(k); if (i >= 0) S.sel.splice(i, 1); else { if (S.sel.some(y => S.act_[y] && S.act_[y].id === x.id)){ alert('Ya elegiste una jugada de ese partido. Combina partidos distintos: en el mismo juego las probabilidades no se multiplican.'); return pintar(); } if (S.sel.length >= 4){ alert('Máximo 4 jugadas por combinada.'); return pintar(); } S.sel.push(k); }
   S.mt.mia = ''; const y = scrollY; render(); scrollTo(0, y);
 }
 function otra(k0, dir, l){ S.alt[k0] = {dir, linea:l}; S.mt.mia = ''; const y = scrollY; render(); scrollTo(0, y); }
 function abreC(k0){ S.cam[k0] = !S.cam[k0]; const y = scrollY; render(); scrollTo(0, y); }
-function noHay(k){ sim().no = sim().no || {}; sim().no[k] = 1; S.sel = S.sel.filter(x => x !== k); delete S.alt[k]; if (!boletos().some(t => t.J.includes(k))) delete sim().J[k]; anota(S.dia); const y = scrollY; render(); scrollTo(0, y); }
+function noHay(k){ sim().no = sim().no || {}; sim().no[k] = 1; N.metaSucia = true; S.sel = S.sel.filter(x => x !== k); delete S.alt[k]; if (!boletos().some(t => t.J.includes(k))) delete sim().J[k]; anota(S.dia); const y = scrollY; render(); scrollTo(0, y); }
 // Botones de Más / Menos (o de equipo) y de línea
 function cambios(x){
   const p = buscar(x.id), eq = x.tipo === 'ml' || x.tipo === 'hc', paso = x.tipo === 'pp' ? 2 : 1, min = x.tipo === 'js' ? 1.5 : .5, b = (on, t, pr, dir, l) => `<button class="${on ? 'on' : ''}" aria-pressed="${on}" onclick="otra('${x.k0}','${dir}',${l})">${esc(t)}<small>${pct(pr)}</small></button>`, P = (dir, l) => probDe(p, Object.assign({}, x, {dir, linea:l}));
@@ -824,7 +902,7 @@ function filaT(t){
   return `<div class="bolt"><div class="bh"><b>${nomT(L.length)} a ${f2(t.momio)}</b><span class="nota">${pct(t.pr)}${t.corto ? ' · pagaba poco' : ''}</span>${resT(e, t)}</div>${L.map(x => `<div class="ap">${dosE(x)}<div class="t">${esc(lado(x, x.dir))}</div>${marcaE(x)}<div class="n nota">${esc(parF(x.par))}${x.real != null && x.tipo !== 'ml' && x.tipo !== 'hc' ? ' · salieron ' + x.real : ''}</div></div>`).join('')}${pieT(t, e)}${ab ? `<button class="x" onclick="quitaT('${t.id}')">Quitar</button>` : ''}</div>`;
 }
 function vistaSim(){
-  if (!sim()) return `<section class="bloq"><h2>Prueba de 20 días con $5,000 simulados</h2><p>Cada día la app te da las jugadas más constantes y te arma 3 dobles y 1 parlay. Tú solo pones cuánto paga tu casa. No se apuesta dinero real.</p><h3>Reglas del dinero</h3><p>Te sugiere 2% del saldo en una derecha, 1.5% en un doble y 1% en un parlay. Puedes cambiar el monto, con máximo $2,000 al día.</p><div class="btns"><button class="btn" onclick="iniciaSim()">Empezar la prueba</button></div></section>`;
+  if (!sim()) return `${HAY_NUBE && !N.user ? '<div class="aviso">¿Ya tienes tu prueba en otro aparato? Entra a tu cuenta en Récord antes de empezar.</div>' : ''}<section class="bloq"><h2>Prueba de 20 días con $5,000 simulados</h2><p>Cada día la app te da las jugadas más constantes y te arma 3 dobles y 1 parlay. Tú solo pones cuánto paga tu casa. No se apuesta dinero real.</p><h3>Reglas del dinero</h3><p>Te sugiere 2% del saldo en una derecha, 1.5% en un doble y 1% en un parlay. Puedes cambiar el monto, con máximo $2,000 al día.</p><div class="btns"><button class="btn" onclick="iniciaSim()">Empezar la prueba</button></div></section>`;
   const D = diasSim().length, A = S.arm = armados(S.dia), H = boletos().filter(t => t.dia === S.dia), act = S.act_ = {}, L = listaAlt(S.dia); L.forEach(x => { act[x.k0] = x; });
   S.sel = S.sel.filter(k => act[k]); const mia = S.sel.map(k => act[k]);
   // Si cambió la recomendación, se borra el momio que era de otra combinada
@@ -935,16 +1013,16 @@ function vistaRecord(){
   if (M && M.n) o += `<section class="bloq" style="margin-top:14px"><h2>¿El modelo está acertando?</h2><p class="nota">${M.n} partidos revisados. El favorito ganó ${pct(M.gan/M.n)}. Error promedio: ${f1(M.aG/M.n)} goles por partido${M.nJ ? ` y ${f1(M.aJ/M.nJ)} disparos por jugador` : ''}.</p><table><tr><th>Probabilidad</th><th>Decía</th><th>Salió</th><th>Casos</th></tr>${Object.keys(M.cal).sort((a, b) => a - b).map(k => { const c = M.cal[k]; return `<tr><td>${k}% o más</td><td>${pct(c.sp/c.n)}</td><td><b>${pct(c.g/c.n)}</b></td><td>${c.n}</td></tr>`; }).join('')}</table></section>`;
   const D = [...new Set(L.map(x => x.dia))].sort().reverse().slice(0, 20);
   if (D.length) o += `<section class="bloq" style="margin-top:14px"><h2>Historial</h2>${D.map(d => `<h3>${esc(etiquetaDia(d).join(', '))}</h3>${L.filter(x => x.dia === d).map(filaAp).join('')}`).join('')}</section>`;
-  return o + `<section class="bloq" style="margin-top:14px"><h2>Respaldo</h2><p class="nota">Tu récord vive solo en este dispositivo. Guarda una copia para no perderlo o para pasarlo a otro.</p><div class="btns"><button class="btn" onclick="respaldar()">Guardar copia</button><button class="btn sec" onclick="$('#arch').click()">Cargar copia</button><input id="arch" type="file" accept=".json,application/json" hidden onchange="restaurar(this.files[0])"></div></section>`;
+  return nubeHTML() + o + `<section class="bloq" style="margin-top:14px"><h2>Respaldo</h2><p class="nota">Guarda una copia de tu récord de vez en cuando, por seguridad.</p><div class="btns"><button class="btn" onclick="respaldar()">Guardar copia</button><button class="btn sec" onclick="$('#arch').click()">Cargar copia</button><input id="arch" type="file" accept=".json,application/json" hidden onchange="restaurar(this.files[0])"></div></section>`;
 }
 function respaldar(){ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({app:'dica-nhl', sim:sim(), resumen:resumen(), modelo:cGet('dn_modelo')})], {type:'application/json'})); a.download = `dica-nhl-respaldo-${hoyKey()}.json`; a.click(); }
-async function restaurar(f){ if (!f) return; try { const j = JSON.parse(await f.text()); if (j.app !== 'dica-nhl' || !j.resumen || !Array.isArray(j.resumen.recientes)) throw 0; if (!confirm(`La copia trae ${j.sim ? (j.sim.T || Object.values(j.sim.L || {}).filter(x => x.ap)).length : j.resumen.recientes.length} apuestas y reemplaza lo que hay aquí. ¿Continuar?`)) return; if (j.sim){ S.sim = j.sim.v === 2 ? j.sim : deV1(j.sim); guardaSim(); } S.resumen = Object.assign(vacioResumen(), j.resumen); guardaResumen(); if (j.modelo) cSet('dn_modelo', j.modelo); render(); } catch(e){ alert('Ese archivo no es una copia de DICA NHL.'); } }
+async function restaurar(f){ if (!f) return; try { const j = JSON.parse(await f.text()); if (j.app !== 'dica-nhl' || !j.resumen || !Array.isArray(j.resumen.recientes)) throw 0; if (!confirm(`La copia trae ${j.sim ? (j.sim.T || Object.values(j.sim.L || {}).filter(x => x.ap)).length : j.resumen.recientes.length} apuestas y reemplaza lo que hay aquí. ¿Continuar?`)) return; if (j.sim){ S.sim = j.sim.v === 2 ? j.sim : deV1(j.sim); S.base = {}; N.metaSucia = true; guardaSim(); } S.resumen = Object.assign(vacioResumen(), j.resumen); guardaResumen(); if (j.modelo) cSet('dn_modelo', j.modelo); render(); } catch(e){ alert('Ese archivo no es una copia de DICA NHL.'); } }
 
 (async () => {
   render(); await abrirAlmacen(); if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   const v = sumarDias(hoyKey(), -75); [...ALMACEN.mem.keys()].forEach(k => { const m = /^dn_(?:dia2|j)_(\d{4}-\d\d-\d\d)$/.exec(k); if ((m && m[1] < v) || k.startsWith('dn_dia_')) cDel(k); });
   $('#hoja').addEventListener('click', e => { if (e.target.id === 'hoja') e.target.close(); });
-  cargarDia(); setInterval(marcadores, 60e3);
+  cargarDia(); conecta(); setInterval(marcadores, 60e3); addEventListener('online', () => programa(500));
   let ult = hoyKey(); document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (hoyKey() !== ult && S.dia === ult){ ult = S.dia = hoyKey(); S.juego = null; cargarDia(); } else marcadores(); });
 })();
 
